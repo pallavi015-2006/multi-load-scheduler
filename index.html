@@ -1,0 +1,2088 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CoreSync — Multi-Core Process Scheduler</title>
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@300;400;500;700&family=Orbitron:wght@400;700;900&display=swap" rel="stylesheet" />
+  <style>
+    /* ──────────────────────────────────────────
+       CSS VARIABLES — Design Tokens
+       These define all colors, fonts, spacing
+       so the whole UI stays consistent.
+    ────────────────────────────────────────── */
+    :root {
+      --bg-base:       #080b0f;
+      --bg-panel:      #0d1117;
+      --bg-card:       #111820;
+      --bg-hover:      #1a2332;
+      --border:        #1e2d3d;
+      --border-bright: #2a4060;
+      --accent-amber:  #f0a500;
+      --accent-green:  #00e87a;
+      --accent-blue:   #38bdf8;
+      --accent-red:    #ff4d6d;
+      --accent-purple: #a78bfa;
+      --text-primary:  #e2e8f0;
+      --text-secondary:#8899aa;
+      --text-dim:      #445566;
+      --font-mono:     'JetBrains Mono', 'Courier New', monospace;
+      --font-display:  'Orbitron', sans-serif;
+      --radius:        6px;
+      --shadow:        0 4px 20px rgba(0,0,0,0.6);
+    }
+
+    /* ──────────────────────────────────────────
+       RESET & BASE
+    ────────────────────────────────────────── */
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      background: var(--bg-base);
+      color: var(--text-primary);
+      font-family: var(--font-mono);
+      font-size: 12px;
+      min-height: 100vh;
+      overflow-x: hidden;
+    }
+
+    /* Animated scanline overlay for retro OS terminal effect */
+    body::before {
+      content: '';
+      position: fixed; inset: 0;
+      background: repeating-linear-gradient(
+        0deg,
+        transparent,
+        transparent 2px,
+        rgba(0,0,0,0.03) 2px,
+        rgba(0,0,0,0.03) 4px
+      );
+      pointer-events: none;
+      z-index: 9999;
+    }
+
+    /* ──────────────────────────────────────────
+       HEADER
+    ────────────────────────────────────────── */
+    #header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 12px 20px;
+      background: var(--bg-panel);
+      border-bottom: 1px solid var(--border);
+      position: sticky; top: 0; z-index: 100;
+    }
+
+    #header .logo {
+      font-family: var(--font-display);
+      font-size: 18px;
+      font-weight: 900;
+      color: var(--accent-amber);
+      letter-spacing: 3px;
+      text-shadow: 0 0 20px rgba(240,165,0,0.5);
+    }
+
+    #header .logo span {
+      color: var(--text-secondary);
+      font-size: 10px;
+      font-family: var(--font-mono);
+      font-weight: 400;
+      letter-spacing: 1px;
+      display: block;
+      margin-top: 2px;
+    }
+
+    #header .status-bar {
+      display: flex;
+      gap: 24px;
+      align-items: center;
+    }
+
+    .stat-chip {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      color: var(--text-secondary);
+    }
+
+    .stat-chip .val {
+      color: var(--accent-blue);
+      font-weight: 700;
+    }
+
+    /* Pulsing dot for running state */
+    #run-indicator {
+      width: 8px; height: 8px;
+      border-radius: 50%;
+      background: var(--text-dim);
+      transition: background 0.3s;
+    }
+    #run-indicator.running {
+      background: var(--accent-green);
+      animation: pulse 1s infinite;
+    }
+    @keyframes pulse {
+      0%, 100% { opacity: 1; box-shadow: 0 0 6px var(--accent-green); }
+      50%       { opacity: 0.4; box-shadow: none; }
+    }
+
+    /* ──────────────────────────────────────────
+       CONTROL PANEL
+    ────────────────────────────────────────── */
+    #controls {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      padding: 12px 20px;
+      background: var(--bg-panel);
+      border-bottom: 1px solid var(--border);
+      align-items: center;
+    }
+
+    .ctrl-group {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .ctrl-label {
+      color: var(--text-dim);
+      text-transform: uppercase;
+      font-size: 10px;
+      letter-spacing: 1px;
+    }
+
+    /* Styled inputs/selects */
+    select, input[type="number"], input[type="text"] {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      color: var(--text-primary);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      padding: 5px 8px;
+      border-radius: var(--radius);
+      outline: none;
+      transition: border-color 0.2s;
+    }
+    select:focus, input:focus { border-color: var(--accent-amber); }
+    select option { background: var(--bg-card); }
+
+    /* Buttons */
+    .btn {
+      padding: 5px 14px;
+      border-radius: var(--radius);
+      border: 1px solid transparent;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 700;
+      cursor: pointer;
+      letter-spacing: 0.5px;
+      transition: all 0.15s;
+    }
+    .btn-primary {
+      background: var(--accent-amber);
+      color: #000;
+      border-color: var(--accent-amber);
+    }
+    .btn-primary:hover { background: #ffc020; box-shadow: 0 0 12px rgba(240,165,0,0.4); }
+    .btn-green {
+      background: transparent;
+      color: var(--accent-green);
+      border-color: var(--accent-green);
+    }
+    .btn-green:hover { background: rgba(0,232,122,0.1); }
+    .btn-red {
+      background: transparent;
+      color: var(--accent-red);
+      border-color: var(--accent-red);
+    }
+    .btn-red:hover { background: rgba(255,77,109,0.1); }
+    .btn-ghost {
+      background: transparent;
+      color: var(--text-secondary);
+      border-color: var(--border);
+    }
+    .btn-ghost:hover { border-color: var(--accent-blue); color: var(--accent-blue); }
+
+    /* ──────────────────────────────────────────
+       MAIN LAYOUT GRID
+    ────────────────────────────────────────── */
+    #main {
+      display: grid;
+      grid-template-columns: 1fr 280px;
+      grid-template-rows: auto auto auto;
+      gap: 12px;
+      padding: 12px 20px;
+    }
+
+    /* ──────────────────────────────────────────
+       SECTION CARD
+    ────────────────────────────────────────── */
+    .section-card {
+      background: var(--bg-panel);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      overflow: hidden;
+    }
+
+    .section-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 8px 14px;
+      background: var(--bg-card);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .section-title {
+      font-family: var(--font-display);
+      font-size: 9px;
+      letter-spacing: 2px;
+      color: var(--accent-amber);
+      text-transform: uppercase;
+    }
+
+    .section-body { padding: 12px; }
+
+    /* ──────────────────────────────────────────
+       CORE MONITORS GRID
+    ────────────────────────────────────────── */
+    #core-section { grid-column: 1; grid-row: 1; }
+
+    #core-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 10px;
+    }
+
+    /* Individual core card */
+    .core-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 10px;
+      transition: border-color 0.3s;
+      min-height: 140px;
+    }
+
+    .core-card.active {
+      border-color: var(--accent-amber);
+      box-shadow: 0 0 12px rgba(240,165,0,0.15);
+    }
+
+    .core-label {
+      font-family: var(--font-display);
+      font-size: 8px;
+      letter-spacing: 2px;
+      color: var(--text-secondary);
+      margin-bottom: 8px;
+    }
+
+    /* Current task badge */
+    .core-task {
+      font-size: 13px;
+      font-weight: 700;
+      margin-bottom: 6px;
+      height: 20px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .core-task.idle { color: var(--text-dim); }
+
+    /* Utilization bar */
+    .util-bar-wrap {
+      margin: 8px 0;
+      background: var(--bg-base);
+      border-radius: 3px;
+      height: 6px;
+      overflow: hidden;
+    }
+
+    .util-bar-fill {
+      height: 100%;
+      border-radius: 3px;
+      transition: width 0.4s ease, background 0.3s;
+    }
+
+    .util-percent {
+      font-size: 10px;
+      color: var(--text-secondary);
+      margin-bottom: 6px;
+    }
+
+    /* Mini queue inside core card */
+    .core-mini-queue {
+      display: flex;
+      gap: 3px;
+      flex-wrap: wrap;
+      margin-top: 6px;
+    }
+
+    .mini-task-chip {
+      font-size: 9px;
+      padding: 1px 5px;
+      border-radius: 3px;
+      background: var(--bg-base);
+      border: 1px solid var(--border);
+      color: var(--text-secondary);
+    }
+
+    .core-migrations {
+      font-size: 9px;
+      color: var(--text-dim);
+      margin-top: 4px;
+    }
+
+    /* ──────────────────────────────────────────
+       METRICS PANEL (sidebar)
+    ────────────────────────────────────────── */
+    #metrics-section { grid-column: 2; grid-row: 1 / 3; }
+
+    .metric-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      padding: 8px 0;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .metric-row:last-child { border-bottom: none; }
+
+    .metric-label {
+      color: var(--text-secondary);
+      font-size: 10px;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+    }
+
+    .metric-value {
+      font-size: 16px;
+      font-weight: 700;
+      color: var(--accent-amber);
+      font-family: var(--font-display);
+    }
+
+    .metric-unit {
+      font-size: 9px;
+      color: var(--text-dim);
+      font-family: var(--font-mono);
+    }
+
+    .metric-desc {
+      font-size: 9px;
+      color: var(--text-dim);
+      margin-top: 2px;
+      line-height: 1.5;
+    }
+
+    /* Algorithm info box */
+    #algo-info-box {
+      margin-top: 12px;
+      padding: 10px;
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-left: 3px solid var(--accent-amber);
+      border-radius: var(--radius);
+      font-size: 10px;
+      line-height: 1.7;
+      color: var(--text-secondary);
+    }
+
+    #algo-info-box .algo-name {
+      color: var(--accent-amber);
+      font-weight: 700;
+      font-size: 11px;
+      margin-bottom: 4px;
+    }
+
+    /* ──────────────────────────────────────────
+       GANTT CHART
+    ────────────────────────────────────────── */
+    #gantt-section { grid-column: 1; grid-row: 2; }
+
+    #gantt-container {
+      overflow-x: auto;
+      padding-bottom: 4px;
+    }
+
+    #gantt-table {
+      min-width: 100%;
+    }
+
+    .gantt-row {
+      display: flex;
+      align-items: center;
+      margin-bottom: 4px;
+    }
+
+    .gantt-label {
+      width: 60px;
+      flex-shrink: 0;
+      font-size: 9px;
+      color: var(--text-secondary);
+      letter-spacing: 1px;
+    }
+
+    .gantt-slots {
+      display: flex;
+      gap: 1px;
+      flex: 1;
+    }
+
+    .gantt-slot {
+      width: 14px;
+      height: 18px;
+      border-radius: 2px;
+      background: var(--bg-base);
+      border: 1px solid var(--border);
+      flex-shrink: 0;
+      position: relative;
+      transition: transform 0.1s;
+    }
+
+    .gantt-slot:hover { transform: scaleY(1.3); cursor: default; }
+
+    .gantt-slot.filled { border-color: transparent; }
+
+    /* Tick axis */
+    .gantt-tick-row {
+      display: flex;
+      align-items: center;
+      margin-bottom: 6px;
+    }
+
+    .gantt-tick-label { width: 60px; flex-shrink: 0; }
+
+    .gantt-ticks {
+      display: flex;
+      gap: 1px;
+      flex: 1;
+    }
+
+    .gantt-tick {
+      width: 14px;
+      text-align: center;
+      font-size: 7px;
+      color: var(--text-dim);
+      flex-shrink: 0;
+    }
+
+    /* ──────────────────────────────────────────
+       READY QUEUE TABLE
+    ────────────────────────────────────────── */
+    #queue-section {
+      grid-column: 1;
+      grid-row: 3;
+    }
+
+    #queue-log-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+    }
+
+    th {
+      font-size: 9px;
+      text-transform: uppercase;
+      letter-spacing: 1px;
+      color: var(--text-dim);
+      text-align: left;
+      padding: 4px 8px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    td {
+      font-size: 10px;
+      padding: 4px 8px;
+      border-bottom: 1px solid var(--border);
+      color: var(--text-secondary);
+      vertical-align: middle;
+    }
+
+    tr:hover td { background: var(--bg-hover); }
+    tr:last-child td { border-bottom: none; }
+
+    .task-id-cell {
+      font-weight: 700;
+      font-size: 11px;
+    }
+
+    .priority-badge {
+      display: inline-block;
+      padding: 1px 5px;
+      border-radius: 3px;
+      font-size: 9px;
+      font-weight: 700;
+    }
+
+    .burst-bar {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .burst-track {
+      flex: 1;
+      height: 4px;
+      background: var(--bg-base);
+      border-radius: 2px;
+      overflow: hidden;
+      max-width: 60px;
+    }
+
+    .burst-fill {
+      height: 100%;
+      border-radius: 2px;
+      transition: width 0.4s;
+    }
+
+    .state-badge {
+      font-size: 9px;
+      padding: 1px 6px;
+      border-radius: 10px;
+      font-weight: 700;
+      text-transform: uppercase;
+    }
+
+    .state-waiting  { background: rgba(56,189,248,0.15); color: var(--accent-blue); }
+    .state-running  { background: rgba(0,232,122,0.15);  color: var(--accent-green); }
+    .state-done     { background: rgba(255,77,109,0.15); color: var(--accent-red); }
+
+    /* ──────────────────────────────────────────
+       EVENT LOG
+    ────────────────────────────────────────── */
+    #event-log {
+      height: 160px;
+      overflow-y: auto;
+      font-size: 10px;
+      line-height: 1.8;
+    }
+
+    #event-log::-webkit-scrollbar { width: 4px; }
+    #event-log::-webkit-scrollbar-track { background: var(--bg-base); }
+    #event-log::-webkit-scrollbar-thumb { background: var(--border); border-radius: 2px; }
+
+    .log-entry {
+      color: var(--text-dim);
+      padding: 1px 0;
+      animation: logFadeIn 0.3s ease;
+    }
+
+    .log-entry .log-tick { color: var(--accent-amber); margin-right: 6px; }
+    .log-entry.log-dispatch  .log-msg { color: var(--accent-green); }
+    .log-entry.log-complete  .log-msg { color: var(--accent-blue); }
+    .log-entry.log-migrate   .log-msg { color: var(--accent-purple); }
+    .log-entry.log-preempt   .log-msg { color: var(--accent-red); }
+
+    @keyframes logFadeIn {
+      from { opacity: 0; transform: translateX(-6px); }
+      to   { opacity: 1; transform: translateX(0); }
+    }
+
+    /* ──────────────────────────────────────────
+       COMPLETED TASKS SECTION
+    ────────────────────────────────────────── */
+    #completed-section {
+      grid-column: 1 / 3;
+      grid-row: 4;
+    }
+
+    /* ──────────────────────────────────────────
+       MODAL for adding processes
+    ────────────────────────────────────────── */
+    #modal-overlay {
+      display: none;
+      position: fixed; inset: 0;
+      background: rgba(0,0,0,0.8);
+      z-index: 1000;
+      align-items: center;
+      justify-content: center;
+    }
+
+    #modal-overlay.open { display: flex; }
+
+    #modal-box {
+      background: var(--bg-panel);
+      border: 1px solid var(--border-bright);
+      border-radius: var(--radius);
+      padding: 24px;
+      width: 360px;
+      box-shadow: var(--shadow);
+    }
+
+    #modal-box h2 {
+      font-family: var(--font-display);
+      font-size: 12px;
+      letter-spacing: 2px;
+      color: var(--accent-amber);
+      margin-bottom: 16px;
+    }
+
+    .form-row {
+      margin-bottom: 12px;
+    }
+
+    .form-row label {
+      display: block;
+      font-size: 10px;
+      color: var(--text-dim);
+      text-transform: uppercase;
+      letter-spacing: 1px;
+      margin-bottom: 4px;
+    }
+
+    .form-row input, .form-row select {
+      width: 100%;
+    }
+
+    .form-row .hint {
+      font-size: 9px;
+      color: var(--text-dim);
+      margin-top: 3px;
+    }
+
+    .modal-btns {
+      display: flex;
+      justify-content: flex-end;
+      gap: 8px;
+      margin-top: 16px;
+    }
+
+    /* ──────────────────────────────────────────
+       UTILITY CLASSES
+    ────────────────────────────────────────── */
+    .tag {
+      display: inline-block;
+      font-size: 9px;
+      padding: 2px 6px;
+      border-radius: 3px;
+      margin-right: 4px;
+    }
+
+    .empty-msg {
+      text-align: center;
+      color: var(--text-dim);
+      padding: 20px;
+      font-size: 11px;
+    }
+
+    /* ──────────────────────────────────────────
+       RESPONSIVE
+    ────────────────────────────────────────── */
+    @media (max-width: 900px) {
+      #main { grid-template-columns: 1fr; }
+      #metrics-section { grid-column: 1; grid-row: auto; }
+      #core-grid { grid-template-columns: 1fr 1fr; }
+      #queue-log-grid { grid-template-columns: 1fr; }
+      #completed-section { grid-column: 1; }
+    }
+  </style>
+</head>
+<body>
+
+<!-- ─────────────────────────────────────────
+     HEADER
+     Shows app name + live simulation stats
+────────────────────────────────────────── -->
+<div id="header">
+  <div class="logo">
+    CORESYNC
+    <span>MULTI-CORE PROCESS SCHEDULER v2.0 — OS LAB SIMULATOR</span>
+  </div>
+  <div class="status-bar">
+    <div class="stat-chip">
+      <span id="run-indicator"></span>
+      <span id="status-text">IDLE</span>
+    </div>
+    <div class="stat-chip">TICK <span class="val" id="tick-display">000</span></div>
+    <div class="stat-chip">ALGO <span class="val" id="algo-display">RR</span></div>
+    <div class="stat-chip">DONE <span class="val" id="done-display">0</span></div>
+    <div class="stat-chip">WAITING <span class="val" id="waiting-display">0</span></div>
+  </div>
+</div>
+
+<!-- ─────────────────────────────────────────
+     CONTROL PANEL
+     All simulation controls in one row
+────────────────────────────────────────── -->
+<div id="controls">
+  <!-- Algorithm Selector -->
+  <div class="ctrl-group">
+    <span class="ctrl-label">Algorithm:</span>
+    <select id="algo-select" onchange="changeAlgorithm(this.value)">
+      <optgroup label="── GLOBAL ALGORITHMS ──">
+        <option value="fcfs">FCFS — First Come First Serve</option>
+        <option value="rr" selected>RR — Round Robin</option>
+        <option value="sjf">SJF — Shortest Job First</option>
+        <option value="priority">Priority Scheduling</option>
+      </optgroup>
+      <optgroup label="── PER-CORE ALGORITHMS ──">
+        <option value="work-stealing">Work Stealing</option>
+        <option value="push-pull">Push Migration</option>
+      </optgroup>
+    </select>
+  </div>
+
+  <!-- Time Quantum (for Round Robin) -->
+  <div class="ctrl-group" id="quantum-ctrl">
+    <span class="ctrl-label">Quantum:</span>
+    <input type="number" id="quantum-input" value="3" min="1" max="20"
+           style="width:55px" onchange="setQuantum(this.value)" />
+  </div>
+
+  <!-- Number of Cores -->
+  <div class="ctrl-group">
+    <span class="ctrl-label">Cores:</span>
+    <select id="cores-select" onchange="setCoreCount(this.value)">
+      <option value="2">2 Cores</option>
+      <option value="4" selected>4 Cores</option>
+      <option value="6">6 Cores</option>
+      <option value="8">8 Cores</option>
+    </select>
+  </div>
+
+  <!-- Simulation Speed -->
+  <div class="ctrl-group">
+    <span class="ctrl-label">Speed:</span>
+    <select id="speed-select" onchange="setSpeed(this.value)">
+      <option value="600">Slow</option>
+      <option value="350" selected>Normal</option>
+      <option value="150">Fast</option>
+      <option value="50">Turbo</option>
+    </select>
+  </div>
+
+  <!-- Separator -->
+  <div style="flex:1"></div>
+
+  <!-- Auto-spawn toggle -->
+  <div class="ctrl-group">
+    <span class="ctrl-label">Auto-Spawn:</span>
+    <button class="btn btn-ghost" id="autospawn-btn" onclick="toggleAutoSpawn()">OFF</button>
+  </div>
+
+  <!-- Add Process manually -->
+  <button class="btn btn-primary" onclick="openModal()">+ ADD PROCESS</button>
+
+  <!-- Start/Pause -->
+  <button class="btn btn-green" id="start-btn" onclick="toggleSimulation()">▶ START</button>
+
+  <!-- Reset -->
+  <button class="btn btn-red" onclick="resetSimulation()">↺ RESET</button>
+</div>
+
+<!-- ─────────────────────────────────────────
+     MAIN DASHBOARD GRID
+────────────────────────────────────────── -->
+<div id="main">
+
+  <!-- ─── CORE MONITORS ─── -->
+  <div class="section-card" id="core-section">
+    <div class="section-header">
+      <span class="section-title">⚙ CPU CORE MONITORS</span>
+      <span style="font-size:9px;color:var(--text-dim)">
+        Real-time per-core execution state
+      </span>
+    </div>
+    <div class="section-body">
+      <div id="core-grid">
+        <!-- Core cards are generated dynamically by JS -->
+      </div>
+    </div>
+  </div>
+
+  <!-- ─── METRICS SIDEBAR ─── -->
+  <div class="section-card" id="metrics-section">
+    <div class="section-header">
+      <span class="section-title">📊 METRICS</span>
+    </div>
+    <div class="section-body">
+
+      <div class="metric-row">
+        <div>
+          <div class="metric-label">Throughput</div>
+          <div class="metric-desc">Tasks completed per tick</div>
+        </div>
+        <div style="text-align:right">
+          <span class="metric-value" id="m-throughput">0.000</span>
+          <span class="metric-unit"> t/tick</span>
+        </div>
+      </div>
+
+      <div class="metric-row">
+        <div>
+          <div class="metric-label">Avg Wait Time</div>
+          <div class="metric-desc">Mean ticks spent waiting</div>
+        </div>
+        <div style="text-align:right">
+          <span class="metric-value" id="m-waittime">0.00</span>
+          <span class="metric-unit"> ticks</span>
+        </div>
+      </div>
+
+      <div class="metric-row">
+        <div>
+          <div class="metric-label">Avg Turnaround</div>
+          <div class="metric-desc">Finish − Arrival time</div>
+        </div>
+        <div style="text-align:right">
+          <span class="metric-value" id="m-turnaround">0.00</span>
+          <span class="metric-unit"> ticks</span>
+        </div>
+      </div>
+
+      <div class="metric-row">
+        <div>
+          <div class="metric-label">CPU Variance</div>
+          <div class="metric-desc">Std dev of core utilizations<br>(lower = better balance)</div>
+        </div>
+        <div style="text-align:right">
+          <span class="metric-value" id="m-variance">0.0</span>
+          <span class="metric-unit"> σ%</span>
+        </div>
+      </div>
+
+      <div class="metric-row">
+        <div>
+          <div class="metric-label">Migrations</div>
+          <div class="metric-desc">Process moves across cores</div>
+        </div>
+        <div style="text-align:right">
+          <span class="metric-value" id="m-migrations">0</span>
+        </div>
+      </div>
+
+      <div class="metric-row">
+        <div>
+          <div class="metric-label">Imbalance Events</div>
+          <div class="metric-desc">Load rebalancing triggers</div>
+        </div>
+        <div style="text-align:right">
+          <span class="metric-value" id="m-imbalance">0</span>
+        </div>
+      </div>
+
+      <!-- Algorithm explanation box (updates when algo changes) -->
+      <div id="algo-info-box">
+        <div class="algo-name" id="algo-name-label">Round Robin (RR)</div>
+        <div id="algo-desc-text">
+          Each task gets a fixed time slice called a "quantum". 
+          After the quantum expires, the task goes back to the end 
+          of the queue and the next task runs. Fair for all processes.
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ─── GANTT CHART ─── -->
+  <div class="section-card" id="gantt-section">
+    <div class="section-header">
+      <span class="section-title">📅 GANTT TIMELINE</span>
+      <span style="font-size:9px;color:var(--text-dim)">
+        Per-core execution history (latest 40 ticks)
+      </span>
+    </div>
+    <div class="section-body" style="padding:10px 12px">
+      <div id="gantt-container">
+        <div id="gantt-table">
+          <!-- Gantt rows generated dynamically -->
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ─── QUEUE TABLE + EVENT LOG ─── -->
+  <div class="section-card" id="queue-section" style="grid-column:1;grid-row:3">
+    <div class="section-header">
+      <span class="section-title">📋 READY QUEUE &amp; EVENT LOG</span>
+    </div>
+    <div class="section-body" style="padding:0">
+      <div id="queue-log-grid" style="padding:12px">
+
+        <!-- Ready Queue Table -->
+        <div>
+          <div style="font-size:9px;color:var(--text-dim);margin-bottom:6px;text-transform:uppercase;letter-spacing:1px">
+            Waiting / Running Processes
+          </div>
+          <div style="max-height:180px;overflow-y:auto">
+            <table id="queue-table">
+              <thead>
+                <tr>
+                  <th>ID</th>
+                  <th>Name</th>
+                  <th>Burst (rem/total)</th>
+                  <th>Priority</th>
+                  <th>Wait</th>
+                  <th>State</th>
+                </tr>
+              </thead>
+              <tbody id="queue-tbody">
+                <tr><td colspan="6" class="empty-msg">No processes. Add some above! →</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Event Log -->
+        <div>
+          <div style="font-size:9px;color:var(--text-dim);margin-bottom:6px;text-transform:uppercase;letter-spacing:1px">
+            System Event Log
+          </div>
+          <div id="event-log">
+            <div class="log-entry">
+              <span class="log-tick">[000]</span>
+              <span class="log-msg">System initialized. Add processes and press START.</span>
+            </div>
+          </div>
+        </div>
+
+      </div>
+    </div>
+  </div>
+
+  <!-- ─── COMPLETED TASKS TABLE ─── -->
+  <div class="section-card" id="completed-section">
+    <div class="section-header">
+      <span class="section-title">✅ COMPLETED TASKS</span>
+    </div>
+    <div class="section-body" style="padding:0">
+      <div style="max-height:160px;overflow-y:auto">
+        <table>
+          <thead>
+            <tr>
+              <th>ID</th>
+              <th>Name</th>
+              <th>Arrived</th>
+              <th>Started</th>
+              <th>Finished</th>
+              <th>Wait Time</th>
+              <th>Turnaround</th>
+              <th>Core Used</th>
+            </tr>
+          </thead>
+          <tbody id="completed-tbody">
+            <tr><td colspan="8" class="empty-msg">No completed tasks yet.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+</div><!-- end #main -->
+
+<!-- ─────────────────────────────────────────
+     MODAL — Add Process Dialog
+────────────────────────────────────────── -->
+<div id="modal-overlay" onclick="closeModalOnOverlay(event)">
+  <div id="modal-box">
+    <h2>➕ ADD NEW PROCESS</h2>
+
+    <div class="form-row">
+      <label>Process Name</label>
+      <input type="text" id="proc-name" placeholder="e.g. python, chrome, gcc" />
+    </div>
+
+    <div class="form-row">
+      <label>CPU Burst (ticks needed)</label>
+      <input type="number" id="proc-burst" value="5" min="1" max="50" />
+      <div class="hint">
+        How many simulation ticks this process needs on CPU.
+        Think of it as the "work to be done."
+      </div>
+    </div>
+
+    <div class="form-row">
+      <label>Priority (1=low, 10=high)</label>
+      <input type="number" id="proc-priority" value="5" min="1" max="10" />
+      <div class="hint">
+        Used by Priority Scheduling algorithm.
+        High-priority tasks preempt lower-priority ones.
+      </div>
+    </div>
+
+    <div class="form-row">
+      <label>Bulk Add</label>
+      <select id="proc-count">
+        <option value="1">1 process</option>
+        <option value="3">3 processes</option>
+        <option value="5">5 processes</option>
+        <option value="8">8 processes</option>
+      </select>
+      <div class="hint">Add multiple processes at once for a realistic workload.</div>
+    </div>
+
+    <div class="modal-btns">
+      <button class="btn btn-ghost" onclick="closeModal()">CANCEL</button>
+      <button class="btn btn-primary" onclick="submitAddProcess()">ADD PROCESS</button>
+    </div>
+  </div>
+</div>
+
+
+<!-- ══════════════════════════════════════════════════════
+     JAVASCRIPT — SIMULATION ENGINE
+     Everything is documented with comments explaining
+     each concept for educational understanding.
+══════════════════════════════════════════════════════ -->
+<script>
+'use strict';
+async function addTaskToBackend(task) {
+  await fetch('http://localhost:5000/tasks', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(task)
+  });
+}
+async function fetchTasks() {
+  const res = await fetch('http://localhost:5000/tasks');
+  const data = await res.json();
+  SIM.pendingQueue = data;
+}
+
+// ─────────────────────────────────────────────────
+// SECTION 1: CONFIGURATION CONSTANTS
+// These values control the simulation behavior.
+// You can tweak them to observe different outcomes.
+// ─────────────────────────────────────────────────
+const CONFIG = {
+  // How many real milliseconds = 1 simulation tick
+  // Lower = faster simulation
+  tickSpeedMs: 350,
+
+  // Max slots to show in Gantt chart (prevents overflow)
+  ganttMaxSlots: 40,
+
+  // How many ticks before a waiting task gets a priority boost
+  // This prevents STARVATION (a process never getting CPU time)
+  starvationThreshold: 12,
+
+  // Queue size difference before Push Migration fires
+  imbalanceThreshold: 3,
+
+  // Colors assigned to processes (cycles through this list)
+  taskColors: [
+    '#f0a500','#00e87a','#38bdf8','#ff4d6d',
+    '#a78bfa','#fb923c','#34d399','#f472b6',
+    '#60a5fa','#fbbf24','#4ade80','#c084fc',
+  ],
+};
+
+// ─────────────────────────────────────────────────
+// SECTION 2: GLOBAL SIMULATION STATE
+// All the "live" data the simulation reads/writes.
+// ─────────────────────────────────────────────────
+let SIM = {
+  running: false,         // Is the simulation running?
+  tick: 0,                // Current simulation clock (time units)
+  algorithm: 'rr',        // Which scheduling algorithm is active
+  quantum: 3,             // Time slice for Round Robin
+  numCores: 4,            // How many CPU cores to simulate
+  taskCounter: 0,         // Used to assign unique task IDs
+  colorIndex: 0,          // Next color to assign
+
+  pendingQueue: [],        // GLOBAL ready queue: tasks waiting for any core
+  completedTasks: [],      // Tasks that have finished execution
+  workers: [],             // Array of CPU core objects
+
+  ganttHistory: [],        // Per-tick snapshot of which task ran on each core
+
+  metrics: {
+    throughput:      0,
+    avgWaitTime:     0,
+    avgTurnaround:   0,
+    cpuVariance:     0,
+    totalMigrations: 0,
+    imbalanceEvents: 0,
+  },
+
+  autoSpawnOn:   false,   // Whether auto-spawn is active
+  autoSpawnTick: 0,       // Counter for auto-spawn timing
+  intervalHandle: null,   // setInterval handle
+};
+
+// ─────────────────────────────────────────────────
+// SECTION 3: OBJECT FACTORIES
+// Functions that create the main data objects.
+// ─────────────────────────────────────────────────
+
+/**
+ * createTask — Creates a new "process" object
+ *
+ * @param {string} name         - Human-readable name (e.g. "chrome")
+ * @param {number} burstNeeded  - Total CPU ticks this task needs
+ * @param {number} priority     - 1 (lowest) to 10 (highest)
+ * @returns {object} task
+ *
+ * KEY CONCEPT: A "task" in our simulator = a "process" in a real OS.
+ * It has:
+ *   - burstRemaining: how much CPU time is left
+ *   - arrivalTick: when it entered the ready queue
+ *   - startTick: when it first got scheduled on a CPU
+ *   - finishTick: when it completed
+ *   - waitTime: accumulated ticks spent waiting (not running)
+ */
+function createTask(name, burstNeeded, priority = 5) {
+  const id    = `T-${String(++SIM.taskCounter).padStart(3, '0')}`;
+  const color = CONFIG.taskColors[SIM.colorIndex % CONFIG.taskColors.length];
+  SIM.colorIndex++;
+
+  return {
+    id,
+    name:           name || id,
+    burstNeeded,              // Total CPU time required
+    burstRemaining: burstNeeded, // Counts down as the task runs
+    priority,                 // Used by priority scheduling
+    arrivalTick:    SIM.tick, // When it was added to the queue
+    startTick:      -1,       // -1 means "not started yet"
+    finishTick:     -1,
+    waitTime:       0,        // Ticks spent in queue without running
+    age:            0,        // Increments while waiting; used for aging
+    quantumUsed:    0,        // Ticks used in current Round Robin slice
+    workerUsed:     -1,       // Last core that ran this task
+    color,
+    state: 'waiting',         // 'waiting' | 'running' | 'done'
+  };
+}
+
+/**
+ * createWorker — Creates a CPU core object
+ *
+ * @param {number} id - Core number (0, 1, 2, 3 ...)
+ * @returns {object} worker
+ *
+ * KEY CONCEPT: Each "worker" = one physical CPU core.
+ * In a multi-core system, all cores run IN PARALLEL.
+ * Our simulation loop ticks every core on every time step.
+ */
+function createWorker(id) {
+  return {
+    id,
+    label:         `Core ${id}`,
+    currentTask:   null,   // Task currently being executed (null = idle)
+    localQueue:    [],     // Per-core queue (used by Work Stealing & Push-Pull)
+    activeTicks:   0,      // Ticks where this core was executing a task
+    idleTicks:     0,      // Ticks where this core was idle (no task)
+    migrations:    0,      // How many tasks were moved to/from this core
+    utilization:   0,      // Percentage: activeTicks / totalTicks * 100
+  };
+}
+
+// ─────────────────────────────────────────────────
+// SECTION 4: INITIALIZATION
+// Sets up the simulation from scratch.
+// Called once on page load and on Reset.
+// ─────────────────────────────────────────────────
+function initSimulation() {
+  // Build the array of CPU core workers
+  SIM.workers = [];
+  for (let i = 0; i < SIM.numCores; i++) {
+    SIM.workers.push(createWorker(i));
+  }
+
+  // Clear all queues and history
+  SIM.pendingQueue    = [];
+  SIM.completedTasks  = [];
+  SIM.ganttHistory    = [];
+  SIM.tick            = 0;
+  SIM.metrics         = { throughput:0, avgWaitTime:0, avgTurnaround:0,
+                           cpuVariance:0, totalMigrations:0, imbalanceEvents:0 };
+
+  // Rebuild the core monitor cards in the UI
+  buildCoreGridUI();
+  buildGanttUI();
+  renderDashboard();
+  logEvent('System initialized.', 'info');
+}
+
+// ─────────────────────────────────────────────────
+// SECTION 5: SCHEDULING ALGORITHMS
+// Each function picks the "next task" from a queue.
+// ─────────────────────────────────────────────────
+
+/**
+ * FCFS — First Come First Serve
+ * Simplest algorithm: run tasks in the order they arrived.
+ * PROBLEM: A long task at the front blocks all short tasks behind it.
+ *          This is called the "Convoy Effect."
+ */
+function fcfsPickNext(queue) {
+  if (!queue.length) return null;
+  // Sort by arrivalTick ascending (earliest first), then remove front
+  queue.sort((a, b) => a.arrivalTick - b.arrivalTick);
+  return queue.shift();  // shift() removes and returns the first element
+}
+
+/**
+ * Round Robin (RR)
+ * Gives each task a fixed time slice (quantum). After the quantum,
+ * the task goes to the BACK of the queue.
+ * BENEFIT: Fair — every task gets equal CPU time.
+ * TRADEOFF: More context switches → more overhead.
+ *
+ * NOTE: The quantum enforcement happens in workerTick(), not here.
+ *       This function just picks the front of the FIFO queue.
+ */
+function rrPickNext(queue) {
+  if (!queue.length) return null;
+  return queue.shift();  // FIFO order; preemption handled in workerTick()
+}
+
+/**
+ * SJF — Shortest Job First
+ * Always runs the task with the smallest burst time first.
+ * BENEFIT: Minimizes average waiting time (provably optimal).
+ * PROBLEM: Long tasks may wait FOREVER if short tasks keep arriving.
+ *          This is called "Starvation."
+ * Our aging mechanism combats starvation by boosting priority over time.
+ */
+function sjfPickNext(queue) {
+  if (!queue.length) return null;
+  // Sort by remaining burst time (shortest first)
+  queue.sort((a, b) => a.burstRemaining - b.burstRemaining);
+  return queue.shift();
+}
+
+/**
+ * Priority Scheduling
+ * Runs the highest-priority task first.
+ * We use "aging" to prevent starvation: each tick a task waits,
+ * its effective priority increases.
+ *
+ * Effective Priority = base priority + floor(age / starvationThreshold)
+ */
+function priorityPickNext(queue) {
+  if (!queue.length) return null;
+  queue.sort((a, b) => {
+    // Calculate age-adjusted (effective) priority for each task
+    const effA = a.priority + Math.floor(a.age / CONFIG.starvationThreshold);
+    const effB = b.priority + Math.floor(b.age / CONFIG.starvationThreshold);
+    return effB - effA;  // Higher effective priority first
+  });
+  return queue.shift();
+}
+
+// ─────────────────────────────────────────────────
+// SECTION 6: LOAD BALANCING STRATEGIES
+// These functions move tasks between cores to prevent
+// one core from being overloaded while others are idle.
+// ─────────────────────────────────────────────────
+
+/**
+ * getLeastLoadedWorker
+ * Finds the core with the fewest total tasks (running + queued).
+ * Used when assigning a new incoming task to a core.
+ * This is the "Least Loaded" heuristic.
+ */
+function getLeastLoadedWorker() {
+  return SIM.workers.reduce((leastLoaded, worker) => {
+    // Load = 1 if core is running a task + number of tasks in local queue
+    const loadA = (leastLoaded.currentTask ? 1 : 0) + leastLoaded.localQueue.length;
+    const loadB = (worker.currentTask ? 1 : 0) + worker.localQueue.length;
+    return loadB < loadA ? worker : leastLoaded;
+  });
+}
+
+/**
+ * doWorkStealing
+ * Algorithm: idle cores PULL tasks from busy cores.
+ *
+ * How it works:
+ * 1. Find all cores with no current task AND empty queue (truly idle)
+ * 2. Find all cores with >1 task in their local queue (overloaded)
+ * 3. Idle cores steal from the back of the busiest core's queue
+ *
+ * KEY CONCEPT: "Work Stealing" is used in real-world runtimes like
+ * Java's ForkJoinPool and Go's goroutine scheduler.
+ */
+function doWorkStealing() {
+  // Find idle workers (nothing to do)
+  const idleWorkers = SIM.workers.filter(
+    w => !w.currentTask && w.localQueue.length === 0
+  );
+  if (!idleWorkers.length) return; // No one to steal
+
+  // Find workers with extra tasks to steal
+  const overloadedWorkers = SIM.workers.filter(w => w.localQueue.length > 1);
+  if (!overloadedWorkers.length) return; // Nothing to steal
+
+  idleWorkers.forEach(thief => {
+    // Pick the busiest worker as the "victim"
+    const victim = overloadedWorkers.reduce(
+      (max, w) => w.localQueue.length > max.localQueue.length ? w : max
+    );
+    if (victim.localQueue.length > 1) {
+      // Steal the LAST task from victim's queue (least likely to be needed soon)
+      const stolenTask = victim.localQueue.pop();
+      stolenTask.workerUsed = thief.id;
+      thief.localQueue.push(stolenTask);
+      SIM.metrics.totalMigrations++;
+      thief.migrations++;
+      victim.migrations++;
+      logEvent(`Work Steal: ${stolenTask.id} [Core${victim.id} → Core${thief.id}]`, 'migrate');
+    }
+  });
+}
+
+/**
+ * doPushMigration
+ * Algorithm: overloaded cores PUSH tasks to underloaded cores.
+ *
+ * Difference from Work Stealing:
+ * - Work Stealing = IDLE core actively PULLS (demand-driven)
+ * - Push Migration = BUSY core actively PUSHES (supply-driven)
+ *
+ * This is triggered when a core's queue exceeds the imbalance threshold.
+ */
+function doPushMigration() {
+  SIM.workers.forEach(busyCore => {
+    // Only trigger if this core is significantly overloaded
+    if (busyCore.localQueue.length < CONFIG.imbalanceThreshold) return;
+
+    // Find the least loaded OTHER core
+    const targetCore = SIM.workers
+      .filter(w => w.id !== busyCore.id)
+      .reduce((min, w) => {
+        const loadA = (min.currentTask ? 1 : 0) + min.localQueue.length;
+        const loadB = (w.currentTask ? 1 : 0) + w.localQueue.length;
+        return loadB < loadA ? w : min;
+      });
+
+    const busyLoad   = busyCore.localQueue.length;
+    const targetLoad = (targetCore.currentTask ? 1 : 0) + targetCore.localQueue.length;
+
+    // Only migrate if the imbalance is significant
+    if (busyLoad - targetLoad >= CONFIG.imbalanceThreshold) {
+      const migratedTask = busyCore.localQueue.pop();
+      migratedTask.workerUsed = targetCore.id;
+      targetCore.localQueue.push(migratedTask);
+      SIM.metrics.totalMigrations++;
+      SIM.metrics.imbalanceEvents++;
+      busyCore.migrations++;
+      targetCore.migrations++;
+      logEvent(`Push Migration: ${migratedTask.id} [Core${busyCore.id} → Core${targetCore.id}]`, 'migrate');
+    }
+  });
+}
+
+// ─────────────────────────────────────────────────
+// SECTION 7: STARVATION PREVENTION — AGING
+// Every tick, waiting tasks get "older."
+// Old tasks get priority boosts so they eventually run.
+// ─────────────────────────────────────────────────
+function applyAging(queue) {
+  queue.forEach(task => {
+    task.age++;       // Increment age counter
+    task.waitTime++;  // Track total wait time for metrics
+
+    // Every N ticks, boost priority by 1 (capped at 10)
+    if (task.age > 0 && task.age % CONFIG.starvationThreshold === 0) {
+      task.priority = Math.min(10, task.priority + 1);
+      logEvent(`Aging: ${task.id} priority boosted to ${task.priority}`, 'info');
+    }
+  });
+}
+
+// ─────────────────────────────────────────────────
+// SECTION 8: DISPATCHER
+// Routes tasks from the global pending queue to workers.
+// For per-core algorithms, tasks are distributed across
+// local queues. For global algorithms, workers pull from
+// the shared pending queue directly.
+// ─────────────────────────────────────────────────
+function dispatchToWorkers() {
+  const algo = SIM.algorithm;
+
+  if (algo === 'work-stealing' || algo === 'push-pull') {
+    // PER-CORE MODE: assign each new task to a specific core's local queue
+    // We use "Least Loaded First" to distribute evenly
+    while (SIM.pendingQueue.length > 0) {
+      const task       = SIM.pendingQueue.shift();
+      const targetCore = getLeastLoadedWorker();
+      task.workerUsed  = targetCore.id;
+      targetCore.localQueue.push(task);
+    }
+  }
+  // For FCFS, RR, SJF, Priority: workers pull directly from SIM.pendingQueue
+}
+
+// ─────────────────────────────────────────────────
+// SECTION 9: WORKER (CORE) EXECUTION TICK
+// Called once per tick per core. This is the heart
+// of the simulation — it decides what each core does
+// on each time step.
+// ─────────────────────────────────────────────────
+function tickWorker(worker) {
+  const algo = SIM.algorithm;
+
+  // ── Step A: If core is idle, try to pick the next task ──
+  if (!worker.currentTask) {
+    let nextTask = null;
+
+    if (algo === 'work-stealing') {
+      // Per-core: pull from local queue, FIFO order
+      nextTask = worker.localQueue.length ? worker.localQueue.shift() : null;
+
+    } else if (algo === 'push-pull') {
+      // Per-core: pull using priority scheduling
+      nextTask = priorityPickNext(worker.localQueue);
+
+    } else {
+      // Global queue algorithms: pick from shared pending queue
+      if      (algo === 'fcfs')     nextTask = fcfsPickNext(SIM.pendingQueue);
+      else if (algo === 'rr')       nextTask = rrPickNext(SIM.pendingQueue);
+      else if (algo === 'sjf')      nextTask = sjfPickNext(SIM.pendingQueue);
+      else if (algo === 'priority') nextTask = priorityPickNext(SIM.pendingQueue);
+    }
+
+    if (nextTask) {
+      // ── Assign task to this core ──
+      worker.currentTask    = nextTask;
+      nextTask.state        = 'running';
+      nextTask.workerUsed   = worker.id;
+      nextTask.quantumUsed  = 0;
+
+      // Record when the task FIRST gets CPU (for response time calculation)
+      if (nextTask.startTick === -1) {
+        nextTask.startTick = SIM.tick;
+      }
+
+      logEvent(`Dispatch: ${nextTask.id} "${nextTask.name}" → Core${worker.id}`, 'dispatch');
+    }
+  }
+
+  // ── Step B: Execute one tick of work ──
+  if (worker.currentTask) {
+    const task = worker.currentTask;
+    task.burstRemaining--;   // One tick of CPU work done
+    task.quantumUsed++;
+    worker.activeTicks++;
+
+    // Record this tick in Gantt history
+    recordGanttTick(worker.id, task);
+
+    // ── Check: Has this task completed? ──
+    if (task.burstRemaining <= 0) {
+      completeTask(worker, task);
+
+    // ── Check: Round Robin quantum expired? ──
+    } else if (algo === 'rr' && task.quantumUsed >= SIM.quantum) {
+      preemptTask(worker, task);
+    }
+
+  } else {
+    // Core is idle this tick
+    worker.idleTicks++;
+    recordGanttTick(worker.id, null);  // null = idle slot in Gantt
+  }
+
+  // ── Step C: Update utilization percentage ──
+  const totalTicks = worker.activeTicks + worker.idleTicks;
+  worker.utilization = totalTicks > 0
+    ? Math.round((worker.activeTicks / totalTicks) * 100)
+    : 0;
+}
+
+/**
+ * completeTask — Called when a task finishes all its burst time
+ */
+function completeTask(worker, task) {
+  task.state     = 'done';
+  task.finishTick = SIM.tick;
+  SIM.completedTasks.push(task);
+  worker.currentTask = null;
+
+  logEvent(`Complete: ${task.id} "${task.name}" finished on Core${worker.id}`, 'complete');
+  recalculateMetrics();
+}
+
+/**
+ * preemptTask — Called when Round Robin quantum expires
+ * Puts the task back at the END of the ready queue.
+ */
+function preemptTask(worker, task) {
+  task.state       = 'waiting';  // Back to waiting
+  task.quantumUsed = 0;          // Reset quantum counter
+  SIM.pendingQueue.push(task);   // Re-queue at the END (Round Robin fairness)
+  worker.currentTask = null;
+
+  logEvent(`Preempt: ${task.id} quantum expired, re-queued`, 'preempt');
+}
+
+// ─────────────────────────────────────────────────
+// SECTION 10: METRICS CALCULATION
+// Computed after every task completion.
+// ─────────────────────────────────────────────────
+function recalculateMetrics() {
+  const done = SIM.completedTasks;
+  if (!done.length) return;
+
+  const elapsed = Math.max(1, SIM.tick);
+
+  // Throughput = number of tasks completed / total simulation time
+  SIM.metrics.throughput = (done.length / elapsed).toFixed(3);
+
+  // Average Wait Time = mean of (startTick - arrivalTick) across all done tasks
+  // This tells us how long tasks waited before getting their first CPU time.
+  const totalWait = done.reduce((sum, t) => sum + Math.max(0, t.startTick - t.arrivalTick), 0);
+  SIM.metrics.avgWaitTime = (totalWait / done.length).toFixed(2);
+
+  // Turnaround Time = finishTick - arrivalTick
+  // From the process's point of view: "how long did it take from arrival to completion?"
+  const totalTurnaround = done.reduce((sum, t) => sum + (t.finishTick - t.arrivalTick), 0);
+  SIM.metrics.avgTurnaround = (totalTurnaround / done.length).toFixed(2);
+
+  // CPU Variance = standard deviation of core utilizations
+  // A high variance means cores are imbalanced (some busy, some idle).
+  // A good scheduler keeps variance CLOSE TO ZERO.
+  const utils = SIM.workers.map(w => w.utilization);
+  const mean  = utils.reduce((a, b) => a + b, 0) / utils.length;
+  const variance = utils.reduce((sum, u) => sum + Math.pow(u - mean, 2), 0) / utils.length;
+  SIM.metrics.cpuVariance = Math.sqrt(variance).toFixed(1);
+}
+
+// ─────────────────────────────────────────────────
+// SECTION 11: GANTT CHART DATA RECORDING
+// Every tick, we record which task (if any) ran on each core.
+// This data is then rendered as colored blocks in the timeline.
+// ─────────────────────────────────────────────────
+function recordGanttTick(workerId, task) {
+  // Ensure we have an entry for this tick
+  if (!SIM.ganttHistory[SIM.tick]) {
+    SIM.ganttHistory[SIM.tick] = {
+      tick: SIM.tick,
+      // One slot per core, initialized to null (idle)
+      slots: new Array(SIM.numCores).fill(null),
+    };
+  }
+  SIM.ganttHistory[SIM.tick].slots[workerId] = task
+    ? { id: task.id, color: task.color, name: task.name }
+    : null;
+}
+
+// ─────────────────────────────────────────────────
+// SECTION 12: AUTO-SPAWN
+// Continuously generates random processes to simulate
+// a realistic, unpredictable OS workload.
+// ─────────────────────────────────────────────────
+const PROCESS_NAMES = [
+  'bash','chrome','vscode','node','python','gcc',
+  'mysql','nginx','vim','javac','webpack','docker'
+];
+
+function runAutoSpawn() {
+  if (!SIM.autoSpawnOn) return;
+  SIM.autoSpawnTick++;
+
+  // Spawn a new process every 3–7 ticks (random interval)
+  const spawnInterval = 3 + Math.floor(Math.random() * 5);
+  if (SIM.autoSpawnTick % spawnInterval === 0) {
+    const name     = PROCESS_NAMES[Math.floor(Math.random() * PROCESS_NAMES.length)];
+    const burst    = 2 + Math.floor(Math.random() * 10);
+    const priority = 1 + Math.floor(Math.random() * 10);
+    const newTask  = createTask(name, burst, priority);
+    SIM.pendingQueue.push(newTask);
+  }
+}
+
+// ─────────────────────────────────────────────────
+// SECTION 13: MAIN SIMULATION TICK
+// This is the "CPU clock" — called every tickSpeedMs ms.
+// On each tick, the entire system advances by 1 time unit.
+// ─────────────────────────────────────────────────
+function simulationTick() {
+  SIM.tick++;
+
+  // 1. Auto-spawn new tasks (if enabled)
+  runAutoSpawn();
+
+  // 2. Apply aging to tasks waiting in the global queue
+  //    (prevents starvation for global algorithms)
+  applyAging(SIM.pendingQueue);
+
+  // 3. Also age tasks in core local queues (for per-core algorithms)
+  SIM.workers.forEach(w => applyAging(w.localQueue));
+
+  // 4. Distribute tasks from global queue to core queues (per-core modes)
+  dispatchToWorkers();
+
+  // 5. Apply load balancing for per-core algorithms
+  if (SIM.algorithm === 'work-stealing') doWorkStealing();
+  if (SIM.algorithm === 'push-pull')     doPushMigration();
+
+  // 6. Execute one tick on EVERY core (this is the parallelism!)
+  SIM.workers.forEach(worker => tickWorker(worker));
+
+  // 7. Recalculate metrics periodically (every 5 ticks to save computation)
+  if (SIM.tick % 5 === 0) recalculateMetrics();
+
+  // 8. Re-render all UI components with updated state
+  renderDashboard();
+}
+
+// ─────────────────────────────────────────────────
+// SECTION 14: SIMULATION CONTROL FUNCTIONS
+// Start, Pause, Reset, Add processes
+// ─────────────────────────────────────────────────
+function toggleSimulation() {
+  if (SIM.running) {
+    // PAUSE
+    clearInterval(SIM.intervalHandle);
+    SIM.running = false;
+    document.getElementById('start-btn').textContent = '▶ RESUME';
+    document.getElementById('run-indicator').classList.remove('running');
+    document.getElementById('status-text').textContent = 'PAUSED';
+  } else {
+    // START / RESUME
+    SIM.intervalHandle = setInterval(simulationTick, CONFIG.tickSpeedMs);
+    SIM.running = true;
+    document.getElementById('start-btn').textContent = '⏸ PAUSE';
+    document.getElementById('run-indicator').classList.add('running');
+    document.getElementById('status-text').textContent = 'RUNNING';
+    logEvent('Simulation started.', 'info');
+  }
+}
+
+function resetSimulation() {
+  clearInterval(SIM.intervalHandle);
+  SIM.running      = false;
+  SIM.tick         = 0;
+  SIM.taskCounter  = 0;
+  SIM.colorIndex   = 0;
+  SIM.autoSpawnOn  = false;
+  SIM.autoSpawnTick= 0;
+  document.getElementById('start-btn').textContent   = '▶ START';
+  document.getElementById('autospawn-btn').textContent = 'OFF';
+  document.getElementById('autospawn-btn').style.color = '';
+  document.getElementById('run-indicator').classList.remove('running');
+  document.getElementById('status-text').textContent  = 'IDLE';
+  document.getElementById('event-log').innerHTML = '';
+
+  initSimulation();
+  logEvent('System reset.', 'info');
+}
+
+function changeAlgorithm(value) {
+  SIM.algorithm = value;
+  document.getElementById('algo-display').textContent = value.toUpperCase();
+  document.getElementById('quantum-ctrl').style.display = value === 'rr' ? 'flex' : 'none';
+
+  // Move all local queue tasks back to global queue on algorithm change
+  SIM.workers.forEach(w => {
+    SIM.pendingQueue.push(...w.localQueue);
+    w.localQueue = [];
+  });
+
+  updateAlgoInfoBox(value);
+  logEvent(`Algorithm changed to: ${value.toUpperCase()}`, 'info');
+}
+
+function setQuantum(val) {
+  SIM.quantum = Math.max(1, parseInt(val) || 3);
+}
+
+function setSpeed(ms) {
+  CONFIG.tickSpeedMs = parseInt(ms);
+  if (SIM.running) {
+    clearInterval(SIM.intervalHandle);
+    SIM.intervalHandle = setInterval(simulationTick, CONFIG.tickSpeedMs);
+  }
+}
+
+function setCoreCount(n) {
+  if (SIM.running) return; // Don't change while running
+  SIM.numCores = parseInt(n);
+  initSimulation();
+  logEvent(`Core count set to ${n}.`, 'info');
+}
+
+function toggleAutoSpawn() {
+  SIM.autoSpawnOn = !SIM.autoSpawnOn;
+  const btn = document.getElementById('autospawn-btn');
+  btn.textContent  = SIM.autoSpawnOn ? 'ON' : 'OFF';
+  btn.style.color  = SIM.autoSpawnOn ? 'var(--accent-green)' : '';
+  btn.style.borderColor = SIM.autoSpawnOn ? 'var(--accent-green)' : '';
+  logEvent(`Auto-spawn ${SIM.autoSpawnOn ? 'enabled' : 'disabled'}.`, 'info');
+}
+
+// ─────────────────────────────────────────────────
+// SECTION 15: MODAL (Add Process Dialog)
+// ─────────────────────────────────────────────────
+function openModal() {
+  document.getElementById('modal-overlay').classList.add('open');
+  document.getElementById('proc-name').focus();
+}
+
+function closeModal() {
+  document.getElementById('modal-overlay').classList.remove('open');
+}
+
+function closeModalOnOverlay(e) {
+  if (e.target === document.getElementById('modal-overlay')) closeModal();
+}
+
+function submitAddProcess() {
+  const name     = document.getElementById('proc-name').value.trim() || 'proc';
+  const burst    = Math.max(1, parseInt(document.getElementById('proc-burst').value) || 5);
+  const priority = Math.min(10, Math.max(1, parseInt(document.getElementById('proc-priority').value) || 5));
+  const count    = parseInt(document.getElementById('proc-count').value) || 1;
+
+  for (let i = 0; i < count; i++) {
+    const taskName = count > 1 ? `${name}-${i+1}` : name;
+    const newTask  = createTask(taskName, burst, priority);
+    SIM.pendingQueue.push(newTask);
+    logEvent(`Added: ${newTask.id} "${taskName}" burst=${burst} priority=${priority}`, 'dispatch');
+  }
+
+  closeModal();
+  renderDashboard();
+}
+
+// ─────────────────────────────────────────────────
+// SECTION 16: EVENT LOG
+// Records events in the on-screen log panel.
+// type: 'info' | 'dispatch' | 'complete' | 'migrate' | 'preempt'
+// ─────────────────────────────────────────────────
+function logEvent(message, type = 'info') {
+  const log = document.getElementById('event-log');
+  if (!log) return;
+  const entry = document.createElement('div');
+  entry.className = `log-entry log-${type}`;
+  entry.innerHTML = `<span class="log-tick">[${String(SIM.tick).padStart(3,'0')}]</span><span class="log-msg"> ${message}</span>`;
+  log.prepend(entry);
+  while (log.children.length > 80) log.removeChild(log.lastChild);
+}
+
+// ─────────────────────────────────────────────────
+// SECTION 17: BUILD CORE GRID UI (static scaffold)
+// Creates the core card DOM elements.
+// Content is updated every tick by renderCores().
+// ─────────────────────────────────────────────────
+function buildCoreGridUI() {
+  const grid = document.getElementById('core-grid');
+  grid.innerHTML = '';
+  SIM.workers.forEach(worker => {
+    const card = document.createElement('div');
+    card.className = 'core-card';
+    card.id = `core-card-${worker.id}`;
+    card.innerHTML = `
+      <div class="core-label">⚙ ${worker.label.toUpperCase()}</div>
+      <div class="core-task idle" id="core-task-${worker.id}">IDLE</div>
+      <div class="util-bar-wrap">
+        <div class="util-bar-fill" id="core-util-fill-${worker.id}" style="width:0%;background:var(--accent-green)"></div>
+      </div>
+      <div class="util-percent" id="core-util-pct-${worker.id}">0% utilization</div>
+      <div style="font-size:9px;color:var(--text-dim);margin-bottom:4px" id="core-queue-label-${worker.id}">Queue: empty</div>
+      <div class="core-mini-queue" id="core-mini-queue-${worker.id}"></div>
+      <div class="core-migrations" id="core-migrations-${worker.id}">Migrations: 0</div>
+    `;
+    grid.appendChild(card);
+  });
+}
+
+// ─────────────────────────────────────────────────
+// SECTION 18: RENDER CORE MONITORS
+// Updates each core card with live data every tick.
+// ─────────────────────────────────────────────────
+function renderCores() {
+  SIM.workers.forEach(worker => {
+    const card      = document.getElementById(`core-card-${worker.id}`);
+    const taskEl    = document.getElementById(`core-task-${worker.id}`);
+    const fillEl    = document.getElementById(`core-util-fill-${worker.id}`);
+    const pctEl     = document.getElementById(`core-util-pct-${worker.id}`);
+    const queueLbl  = document.getElementById(`core-queue-label-${worker.id}`);
+    const miniQueue = document.getElementById(`core-mini-queue-${worker.id}`);
+    const migrEl    = document.getElementById(`core-migrations-${worker.id}`);
+    if (!card) return;
+
+    const isActive = !!worker.currentTask;
+    card.classList.toggle('active', isActive);
+
+    if (isActive) {
+      const t = worker.currentTask;
+      taskEl.textContent = `${t.id} · ${t.name}`;
+      taskEl.style.color = t.color;
+      taskEl.classList.remove('idle');
+    } else {
+      taskEl.textContent = 'IDLE';
+      taskEl.style.color = '';
+      taskEl.classList.add('idle');
+    }
+
+    // Bar color goes green → amber → red as utilization rises
+    const util     = worker.utilization;
+    const barColor = util > 85 ? 'var(--accent-red)'
+                   : util > 55 ? 'var(--accent-amber)'
+                   : 'var(--accent-green)';
+    fillEl.style.width      = `${util}%`;
+    fillEl.style.background = barColor;
+    pctEl.textContent       = `${util}% utilization`;
+
+    const lq = worker.localQueue;
+    queueLbl.textContent = `Queue: ${lq.length} task${lq.length !== 1 ? 's' : ''}`;
+    miniQueue.innerHTML  = lq.slice(0, 6).map(t =>
+      `<span class="mini-task-chip" style="border-color:${t.color};color:${t.color}">${t.id}</span>`
+    ).join('') + (lq.length > 6 ? `<span class="mini-task-chip">+${lq.length - 6}</span>` : '');
+
+    migrEl.textContent = `Migrations: ${worker.migrations}`;
+  });
+}
+
+// ─────────────────────────────────────────────────
+// SECTION 19: GANTT CHART
+// Draws the per-core execution history timeline.
+// Each colored block = 1 tick a task ran on that core.
+// Gray = core was idle that tick.
+// ─────────────────────────────────────────────────
+function buildGanttUI() {
+  const table = document.getElementById('gantt-table');
+  table.innerHTML = '';
+
+  const tickRow = document.createElement('div');
+  tickRow.className = 'gantt-tick-row';
+  tickRow.innerHTML = `<div class="gantt-tick-label"></div><div class="gantt-ticks" id="gantt-ticks"></div>`;
+  table.appendChild(tickRow);
+
+  SIM.workers.forEach(worker => {
+    const row = document.createElement('div');
+    row.className = 'gantt-row';
+    row.innerHTML = `
+      <div class="gantt-label">Core ${worker.id}</div>
+      <div class="gantt-slots" id="gantt-slots-${worker.id}"></div>
+    `;
+    table.appendChild(row);
+  });
+}
+
+function renderGantt() {
+  const maxSlots  = CONFIG.ganttMaxSlots;
+  const startTick = Math.max(0, SIM.tick - maxSlots + 1);
+  const endTick   = SIM.tick;
+
+  const ticksEl = document.getElementById('gantt-ticks');
+  if (ticksEl) {
+    ticksEl.innerHTML = '';
+    for (let t = startTick; t <= endTick; t++) {
+      const d = document.createElement('div');
+      d.className   = 'gantt-tick';
+      d.textContent = t % 5 === 0 ? t : '';
+      ticksEl.appendChild(d);
+    }
+  }
+
+  SIM.workers.forEach(worker => {
+    const slotsEl = document.getElementById(`gantt-slots-${worker.id}`);
+    if (!slotsEl) return;
+    slotsEl.innerHTML = '';
+    for (let t = startTick; t <= endTick; t++) {
+      const slot     = document.createElement('div');
+      const tickData = SIM.ganttHistory[t];
+      const coreData = tickData ? tickData.slots[worker.id] : null;
+      slot.className = 'gantt-slot' + (coreData ? ' filled' : '');
+      if (coreData) {
+        slot.style.background = coreData.color;
+        slot.title = `T${t}: ${coreData.id} (${coreData.name})`;
+      } else {
+        slot.title = `T${t}: Idle`;
+      }
+      slotsEl.appendChild(slot);
+    }
+  });
+}
+
+// ─────────────────────────────────────────────────
+// SECTION 20: RENDER METRICS PANEL
+// ─────────────────────────────────────────────────
+function renderMetrics() {
+  document.getElementById('m-throughput').textContent = SIM.metrics.throughput;
+  document.getElementById('m-waittime').textContent   = SIM.metrics.avgWaitTime;
+  document.getElementById('m-turnaround').textContent = SIM.metrics.avgTurnaround;
+  document.getElementById('m-variance').textContent   = SIM.metrics.cpuVariance;
+  document.getElementById('m-migrations').textContent = SIM.metrics.totalMigrations;
+  document.getElementById('m-imbalance').textContent  = SIM.metrics.imbalanceEvents;
+}
+
+// ─────────────────────────────────────────────────
+// SECTION 21: RENDER READY QUEUE TABLE
+// ─────────────────────────────────────────────────
+function renderQueueTable() {
+  const tbody = document.getElementById('queue-tbody');
+  if (!tbody) return;
+
+  // Collect all non-completed tasks
+  const activeTasks = [];
+  SIM.pendingQueue.forEach(t => activeTasks.push(t));
+  SIM.workers.forEach(w => {
+    if (w.currentTask) activeTasks.push(w.currentTask);
+    w.localQueue.forEach(t => activeTasks.push(t));
+  });
+
+  if (!activeTasks.length) {
+    tbody.innerHTML = '<tr><td colspan="6" class="empty-msg">Queue is empty!</td></tr>';
+    return;
+  }
+
+  tbody.innerHTML = activeTasks.map(task => {
+    const progress = Math.round(((task.burstNeeded - task.burstRemaining) / task.burstNeeded) * 100);
+    const pColor   = task.priority >= 8 ? 'var(--accent-red)'
+                   : task.priority >= 5 ? 'var(--accent-amber)'
+                   : 'var(--text-dim)';
+    return `
+      <tr>
+        <td class="task-id-cell" style="color:${task.color}">${task.id}</td>
+        <td>${task.name}</td>
+        <td>
+          <div class="burst-bar">
+            <span style="color:var(--text-secondary);min-width:42px">${task.burstRemaining}/${task.burstNeeded}</span>
+            <div class="burst-track"><div class="burst-fill" style="width:${progress}%;background:${task.color}"></div></div>
+          </div>
+        </td>
+        <td><span class="priority-badge" style="background:${pColor}22;color:${pColor}">P${task.priority}</span></td>
+        <td style="color:var(--text-secondary)">${task.waitTime}</td>
+        <td><span class="state-badge state-${task.state}">${task.state}</span></td>
+      </tr>`;
+  }).join('');
+}
+
+// ─────────────────────────────────────────────────
+// SECTION 22: RENDER COMPLETED TASKS TABLE
+// ─────────────────────────────────────────────────
+function renderCompletedTable() {
+  const tbody = document.getElementById('completed-tbody');
+  if (!tbody) return;
+
+  if (!SIM.completedTasks.length) {
+    tbody.innerHTML = '<tr><td colspan="8" class="empty-msg">No completed tasks yet.</td></tr>';
+    return;
+  }
+
+  const sorted = [...SIM.completedTasks].reverse(); // newest first
+  tbody.innerHTML = sorted.map(task => {
+    const waitTime   = Math.max(0, task.startTick - task.arrivalTick);
+    const turnaround = task.finishTick - task.arrivalTick;
+    return `
+      <tr>
+        <td style="color:${task.color};font-weight:700">${task.id}</td>
+        <td>${task.name}</td>
+        <td>${task.arrivalTick}</td>
+        <td>${task.startTick}</td>
+        <td>${task.finishTick}</td>
+        <td>${waitTime}</td>
+        <td>${turnaround}</td>
+        <td>Core ${task.workerUsed}</td>
+      </tr>`;
+  }).join('');
+}
+
+// ─────────────────────────────────────────────────
+// SECTION 23: HEADER STATUS BAR
+// ─────────────────────────────────────────────────
+function renderStatusBar() {
+  document.getElementById('tick-display').textContent    = String(SIM.tick).padStart(3, '0');
+  document.getElementById('done-display').textContent    = SIM.completedTasks.length;
+  document.getElementById('waiting-display').textContent =
+    SIM.pendingQueue.length + SIM.workers.reduce((s, w) => s + w.localQueue.length, 0);
+}
+
+// ─────────────────────────────────────────────────
+// SECTION 24: MASTER RENDER — called every tick
+// ─────────────────────────────────────────────────
+function renderDashboard() {
+  renderStatusBar();
+  renderCores();
+  renderGantt();
+  renderMetrics();
+  renderQueueTable();
+  renderCompletedTable();
+}
+
+// ─────────────────────────────────────────────────
+// SECTION 25: ALGORITHM INFO BOX
+// Explains the selected algorithm to the user.
+// Great for understanding OS concepts during a demo!
+// ─────────────────────────────────────────────────
+const ALGO_INFO = {
+  'fcfs': {
+    name: 'First Come First Serve (FCFS)',
+    desc: 'Processes are scheduled in arrival order. Simple but suffers from the Convoy Effect — one long task blocks all shorter tasks behind it. Best for batch systems with uniform job sizes.'
+  },
+  'rr': {
+    name: 'Round Robin (RR)',
+    desc: `Each process gets a fixed time slice (quantum). After the quantum expires, it re-queues at the back. Ensures fairness. A smaller quantum = more responsive but higher context-switch overhead.`
+  },
+  'sjf': {
+    name: 'Shortest Job First (SJF)',
+    desc: `Runs the process with the least remaining burst time first. Provably minimizes average wait time. Risk: long tasks can starve. Our aging mechanism boosts their priority every ${CONFIG.starvationThreshold} waiting ticks.`
+  },
+  'priority': {
+    name: 'Priority Scheduling (with Aging)',
+    desc: `Highest-priority task runs first (1=low, 10=high). Aging prevents starvation: every ${CONFIG.starvationThreshold} ticks of waiting, a task's priority is boosted by 1. Simulates real OS priority queues.`
+  },
+  'work-stealing': {
+    name: 'Work Stealing (Per-Core)',
+    desc: 'Each core has its own local queue. Idle cores pull (steal) tasks from the back of the busiest core\'s queue. Demand-driven balancing. Used in Java ForkJoinPool and Go\'s goroutine scheduler.'
+  },
+  'push-pull': {
+    name: 'Push Migration (Per-Core)',
+    desc: `Overloaded cores proactively push excess tasks to underloaded cores when the imbalance exceeds ${CONFIG.imbalanceThreshold} tasks. Supply-driven balancing. Mirrors the push/pull strategy in the Linux CFS scheduler.`
+  },
+};
+
+function updateAlgoInfoBox(algo) {
+  const info = ALGO_INFO[algo] || ALGO_INFO['rr'];
+  document.getElementById('algo-name-label').textContent = info.name;
+  document.getElementById('algo-desc-text').textContent  = info.desc;
+}
+
+// ─────────────────────────────────────────────────
+// SECTION 26: KEYBOARD SHORTCUTS
+// ─────────────────────────────────────────────────
+document.addEventListener('keydown', e => {
+  if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
+  if (e.key === ' ')   { e.preventDefault(); toggleSimulation(); }
+  if (e.key === 'r' || e.key === 'R') resetSimulation();
+  if (e.key === 'a' || e.key === 'A') openModal();
+  if (e.key === 's' || e.key === 'S') toggleAutoSpawn();
+  if (e.key === 'Escape') closeModal();
+});
+
+// ─────────────────────────────────────────────────
+// SECTION 27: PAGE INITIALIZATION
+// Runs when the page first loads.
+// Pre-loads 6 example processes so students can
+// immediately see all the features in action.
+// ─────────────────────────────────────────────────
+window.addEventListener('DOMContentLoaded', () => {
+  initSimulation();
+  updateAlgoInfoBox(SIM.algorithm);
+
+  // Example workload — mixed burst times and priorities
+  // to demonstrate scheduling differences clearly
+  const exampleProcesses = [
+    { name: 'chrome',   burst: 8,  priority: 6 },
+    { name: 'vscode',   burst: 5,  priority: 7 },
+    { name: 'python',   burst: 10, priority: 4 },
+    { name: 'gcc',      burst: 3,  priority: 8 },
+    { name: 'bash',     burst: 6,  priority: 5 },
+    { name: 'mysql',    burst: 12, priority: 3 },
+  ];
+  exampleProcesses.forEach(p => {
+    SIM.pendingQueue.push(createTask(p.name, p.burst, p.priority));
+  });
+  simulationTick()
+  renderDashboard();
+  logEvent('6 example processes loaded. Press ▶ START or [Space] to begin!', 'info');
+  setTimeout(() => {
+    logEvent('Tip: Space=Start/Pause  R=Reset  A=Add Process  S=AutoSpawn  Esc=Close Modal', 'info');
+  }, 400);
+});
+</script>
+</body>
+</html>
